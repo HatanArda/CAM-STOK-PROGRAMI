@@ -735,6 +735,46 @@ document.addEventListener("click",function(e){if(kilitli())return;var t=e.target
   if(id==="hepsent"){var n=0,ad=[];state.prods.forEach(function(p){if(p.gonderildi&&supplierList(p).length){siparisVer(p);n++;ad.push(p.name)}});save();toast(n+" tür için sipariş kaydedildi, yolda: "+ad.join(", "));render();return}
   if(id==="hepgeldi"){var top=0;state.prods.forEach(function(p){top+=hepsiGeldi(p)});save();toast(top+" adet stoğa eklendi");render();return}
 },true);
+/* ---------- Otomatik dosya yedeği: bilgisayarda (Edge/Chrome) seçilen klasöre her değişiklikten birkaç saniye sonra yazar ----------
+   iPad/Safari bu özelliği desteklemez; orada günlük iç yedek ve hatırlatma sürer. Klasör izni IndexedDB'de saklanır.
+   Dosyalar: CamStok-yedek-son.json (her seferinde güncellenir) ve CamStok-yedek-YYYY-MM-DD.json (günlük, son 30). */
+var OTO_DESTEK=typeof window.showDirectoryPicker==="function", otoDir=null, otoDurum="yok", otoT=null, OKEY=KEY+"_oto_son";
+function otoDB(){return new Promise(function(ok,no){var r=indexedDB.open("camstok_oto",1);r.onupgradeneeded=function(){r.result.createObjectStore("h")};r.onsuccess=function(){ok(r.result)};r.onerror=function(){no(r.error)}})}
+function otoGet(){return otoDB().then(function(db){return new Promise(function(ok){var q=db.transaction("h").objectStore("h").get(KEY);q.onsuccess=function(){ok(q.result||null)};q.onerror=function(){ok(null)}})}).catch(function(){return null})}
+function otoPut(v){return otoDB().then(function(db){return new Promise(function(ok){var tx=db.transaction("h","readwrite"),s=tx.objectStore("h");if(v)s.put(v,KEY);else s.delete(KEY);tx.oncomplete=ok;tx.onerror=ok})}).catch(function(){})}
+function otoAcik(){return !!otoDir&&otoDurum==="hazir"}
+function otoSonStr(){var t=+lsGet(OKEY);if(!t)return "henüz yok";var d=new Date(t),bugun=today(d)===today();return (bugun?"bugün ":d.toLocaleDateString("tr-TR",{day:"numeric",month:"short"})+" ")+d.toLocaleTimeString("tr-TR",{hour:"2-digit",minute:"2-digit"})}
+async function otoYaz(ad,metin){var fh=await otoDir.getFileHandle(ad,{create:true}),w=await fh.createWritable();await w.write(metin);await w.close()}
+async function otoCalis(){clearTimeout(otoT);otoT=null;if(!otoAcik()||!state||!state.prods)return;
+  try{var m=JSON.stringify(Object.assign({},state,{gorseller:gAll()}),null,1);await otoYaz("CamStok-yedek-son.json",m);await otoYaz("CamStok-yedek-"+today()+".json",m);
+    var gunluk=[];for await(var e of otoDir.values()){if(e.kind==="file"&&/^CamStok-yedek-\d{4}-\d{2}-\d{2}\.json$/.test(e.name))gunluk.push(e.name)}
+    gunluk.sort().reverse().slice(KEEP).forEach(function(n){otoDir.removeEntry(n).catch(function(){})});
+    lsSet(OKEY,String(Date.now()));backedUp();otoCipYenile()}
+  catch(er){var p="denied";try{p=await otoDir.queryPermission({mode:"readwrite"})}catch(e2){}otoDurum=p==="granted"?"hata":"izin";otoCipYenile()}}
+function otoPlanla(){if(!otoAcik())return;clearTimeout(otoT);otoT=setTimeout(otoCalis,1500)}
+var saveOtoBase=save;save=function(){saveOtoBase();otoPlanla()};
+document.addEventListener("visibilitychange",function(){if(document.visibilityState==="hidden"&&otoT)otoCalis()});
+var askBackupOto=askBackup;askBackup=function(a,b){if(otoAcik())return;askBackupOto(a,b)};
+function otoCip(){if(otoDurum==="hazir")return '<button class="oz good" id="otobak" title="Şimdi yedekle">💾 Otomatik yedek: '+otoSonStr()+'</button>';
+  if(otoDurum==="izin")return '<button class="oz warn" id="otoizin">⚠️ Otomatik yedek durdu · sürdürmek için dokunun</button>';
+  return '<button class="oz red" id="otoizin">⚠️ Otomatik yedek yazılamadı · tekrar denemek için dokunun</button>'}
+function otoCipYenile(){if(!otoDir)return;document.querySelectorAll("#main .ozet").forEach(function(oz){var b=oz.querySelector("#bkfile.oz,#otobak,#otoizin");if(b)b.outerHTML=otoCip()});var k=$("otokart");if(k)k.outerHTML=otoKart()}
+function otoKart(){var h='<div class="card" id="otokart"><b>Otomatik dosya yedeği</b>';
+  if(!OTO_DESTEK)return h+'<div class="hint">Bu cihazın tarayıcısı dosyaya kendiliğinden yazmaya izin vermiyor (iPad ve iPhone’da Apple’ın kısıtlaması). Burada CamStok her gün kendi içinde yedek alır ve önemli işlemlerden sonra “Yedeği Dosyalar’a kaydet” diye hatırlatır. Bilgisayarda Edge ya da Chrome ile açtığınızda otomatik dosya yedeği açılabilir.</div></div>';
+  if(!otoDir)return h+'<div class="hint">Bir klasör seçin; CamStok her değişiklikten birkaç saniye sonra yedeği o klasöre kendisi yazar. OneDrive ya da iCloud Drive içinde bir klasör seçerseniz yedek buluta da gider.</div><div class="row"><button class="btn" id="otosec">Yedek klasörü seç</button></div></div>';
+  return h+'<div class="hint">Klasör: <b>'+esc(otoDir.name)+'</b> · Son yedek: <b>'+otoSonStr()+'</b>. Her değişiklikten sonra <b>CamStok-yedek-son.json</b> güncellenir; ayrıca her gün için ayrı bir dosya tutulur (son '+KEEP+' gün). Geri yüklemek için “Dosyadan geri yükle” ile bu dosyalardan birini seçin.</div>'+
+    (otoDurum!=="hazir"?'<div class="notice" style="margin-top:8px"><b>Otomatik yedek duraklatıldı</b>Tarayıcı klasöre yazma iznini yeniden soruyor.<div class="row"><button class="btn sm" id="otoizin">İzin ver ve sürdür</button></div></div>':'')+
+    '<div class="row"><button class="btn" id="otobak">Şimdi yedekle</button><button class="btn alt" id="otosec">Klasörü değiştir</button><button class="btn alt" id="otokapa">Kapat</button></div></div>'}
+var renderOto=render;render=function(){renderOto();if(typeof kilitli==="function"&&kilitli())return;if(otoDir)otoCipYenile();
+  if(tab==="ayar"){var m=$("main"),kartlar=m.querySelectorAll(".card"),hedef=null;kartlar.forEach(function(c){if(!hedef&&/Veri ve yedek/.test((c.querySelector("b")||{}).textContent||""))hedef=c});
+    if(hedef)hedef.insertAdjacentHTML("beforebegin",otoKart());else m.insertAdjacentHTML("afterbegin",otoKart())}};
+document.addEventListener("click",function(e){var t=e.target.closest&&e.target.closest("button");if(!t)return;var id=t.id;
+  if(id==="otosec"){e.stopPropagation();window.showDirectoryPicker({id:"camstok-yedek",mode:"readwrite",startIn:"documents"}).then(function(d){otoDir=d;otoDurum="hazir";return otoPut(d)}).then(function(){render();return otoCalis()}).then(function(){if(otoAcik())toast("Otomatik yedek açık: her değişiklik “"+otoDir.name+"” klasörüne yazılacak")},function(er){if(er&&er.name!=="AbortError")toast("Klasör seçilemedi")});return}
+  if(id==="otobak"){e.stopPropagation();otoCalis().then(function(){if(otoAcik())toast("Yedek yazıldı")});return}
+  if(id==="otoizin"){e.stopPropagation();otoDir.requestPermission({mode:"readwrite"}).then(function(p){otoDurum=p==="granted"?"hazir":"izin";render();if(otoAcik())return otoCalis().then(function(){toast("Otomatik yedek sürüyor")});toast("İzin verilmedi")},function(){toast("İzin alınamadı")});return}
+  if(id==="otokapa"){e.stopPropagation();if(t.dataset.arm!=="1"){t.dataset.arm="1";t.textContent="Emin misiniz? Tekrar dokunun";return}otoDir=null;otoDurum="yok";otoPut(null);render();toast("Otomatik yedek kapatıldı");return}
+},true);
+if(OTO_DESTEK)otoGet().then(function(d){if(!d)return;otoDir=d;return d.queryPermission({mode:"readwrite"}).then(function(p){otoDurum=p==="granted"?"hazir":"izin";render();if(otoAcik()&&dirtyN()>0)otoCalis()})}).catch(function(){});
 window.onerror=function(m,u,l){var e=document.getElementById("main");if(e)e.innerHTML='<div class="card"><b>Bir hata oluştu</b><div class="hint">'+esc(String(m))+' (satır '+l+')</div></div>'};
 try{load();lastSig=sigOf();checkLicense().then(function(){render();status();dailyAsk()});render();status();if("serviceWorker" in navigator&&location.protocol==="https:")navigator.serviceWorker.register("sw.js").catch(function(){})}catch(er){window.onerror(er&&er.message,"",0)}
 })();
